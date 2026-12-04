@@ -21,9 +21,16 @@ implementation could be realized or even included into Eye of Gnome.
 
 ## Requirements
 
-- A recent distribution with Eye of Gnome 3+, **Python3**, Gtk+3, **WebKit2** (tested on Ubuntu 16.10)
+- Eye of GNOME 3+, **Python 3**, GTK+ 3, WebKit2GTK, and GObject introspection bindings.
+- Ubuntu 24.04 uses WebKit2GTK 4.1. Older distributions with WebKit2GTK 4.0 are also supported.
 
-- **GObject bindings to Exiv2** are likely already installed as dependency of other softwares, if not do `sudo apt install gir1.2-gexiv2-0.10`
+- Install the runtime dependencies on Ubuntu 24.04 with:
+
+  ```sh
+  sudo apt install eog python3-gi gir1.2-gtk-3.0 gir1.2-gexiv2-0.10 gir1.2-webkit2-4.1
+  ```
+
+- On older distributions, install the WebKit2GTK 4.0 introspection package instead of `gir1.2-webkit2-4.1`.
 
 ## Installation
 
@@ -33,9 +40,11 @@ implementation could be realized or even included into Eye of Gnome.
 
 ## Usage
 
-While browsing images, panorama photos are automatically detected by their Photo Sphere metadata.
+While browsing images, panoramas with Photo Sphere metadata are detected automatically. For an untagged image with an exact 2:1 aspect ratio, the plugin asks whether to display it as a panorama.
 
-If a panorama photo is not displayed as panorama, ensure that it has the required metadata:
+For an untagged image, choosing **Yes** treats the entire image as an equirectangular panorama. Choosing **No** leaves it in the normal image viewer.
+
+If a tagged panorama is not displayed as a panorama, ensure that it has the required metadata:
 
 1. Open **Image → Properties → Details**
 

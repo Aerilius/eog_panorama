@@ -18,14 +18,17 @@
 
 import gi, os, urllib.parse
 gi.require_version('Gtk', '3.0')
-from gi.repository import Gtk, GObject, Gio, Eog
+from gi.repository import Gtk, GObject, Gio, Eog, GdkPixbuf
 
 # EXIF/XMP metadata
 gi.require_version('GExiv2', '0.10')
 from gi.repository import GExiv2
 
 # Webview for WebGL panorama viewer
-gi.require_version('WebKit2', '4.0')
+try:
+    gi.require_version('WebKit2', '4.1')
+except ValueError:
+    gi.require_version('WebKit2', '4.0')
 from gi.repository import WebKit2
 
 # Encoding image in data uris.
@@ -50,6 +53,9 @@ class PanoramaPlugin(GObject.Object, Eog.WindowActivatable):
         self.panorama_view = None
         self.thumb_view = None
         self.selection_change_handler = None
+        self.zoom_changed_handler = None
+        self.zoom_mode_handler = None
+        self.last_eog_zoom = None
 
 
 
@@ -62,6 +68,7 @@ class PanoramaPlugin(GObject.Object, Eog.WindowActivatable):
         # For tracking selected image.
         self.thumb_view = self.window.get_thumb_view()
         self.selection_change_handler = self.thumb_view.connect('selection-changed', self.on_selection_changed)
+        self.on_selection_changed(self.thumb_view)
         # Initialization of panorama viewer:
         #    Since it takes significant amount of memory, we load it only 
         #    once we encounter a panorama image (see on_selection_changed).
@@ -77,6 +84,12 @@ class PanoramaPlugin(GObject.Object, Eog.WindowActivatable):
         # Unregister event handlers.
         self.thumb_view.disconnect(self.selection_change_handler)
         self.selection_change_handler = None
+        if self.zoom_changed_handler is not None:
+            self.image_view.disconnect(self.zoom_changed_handler)
+            self.zoom_changed_handler = None
+        if self.zoom_mode_handler is not None:
+            self.image_view.disconnect(self.zoom_mode_handler)
+            self.zoom_mode_handler = None
         # Release resources.
         self.panorama_view = None
         self.panorama_viewer_active = False
@@ -87,33 +100,54 @@ class PanoramaPlugin(GObject.Object, Eog.WindowActivatable):
         """An image has been selected."""
         # Use the reference of thumb_view passed as parameter, not self.thumb_view (did cause errors).
         current_image = thumb_view.get_first_selected_image() # may be None
-        if current_image:
-            # Get file path
-            uri = current_image.get_uri_for_display()
-            filepath = urllib.parse.urlparse(uri).path
-            
+        if not current_image:
+            self.hide_panorama()
+            return
+
+        # Get file path
+        uri = current_image.get_uri_for_display()
+        filepath = Gio.File.new_for_uri(uri).get_path()
+        if not filepath:
+            self.hide_panorama()
+            return
+
+        try:
             # If it is a panorama, switch to panorama viewer.
-            if self.use_panorama_viewer(filepath):
-                # Read panorama metadata
-                try:
-                    metadata = self.get_pano_xmp(filepath)
-                    # I tried passing just the image file path, but cross-site-scripting
-                    # restrictions do not allow local file:// access.
-                    # Solutions: simple server or data uri.
-                    image = self.image_to_base64(filepath)
-                    # Lazy loading: Create panorama_viewer only when a panorama is encountered.
-                    # TODO: maybe unload it again after a certain amount of non-panorama images.
-                    if not self.panorama_viewer_loaded:
-                        # 1. Load the panorama viewer.
-                        self.load_panorama_viewer(lambda: self.panorama_view.load_image(image, metadata, self.show_panorama) )
-                    else:
-                        # 2. Load the image into the panorama viewer.
-                        # 3. When finished, make it visible.
-                        self.panorama_view.load_image(image, metadata, self.show_panorama)
-                except Exception as error:
-                    print(error)
-                    # Fallback to display as normal image.
-                    self.hide_panorama()
+            # Read panorama metadata
+            metadata = self.get_pano_xmp(filepath)
+            if metadata is None:
+                image_info = GdkPixbuf.Pixbuf.get_file_info(filepath)
+                if image_info:
+                    _, width, height = image_info
+                    if (
+                        height > 0
+                        and width == 2 * height
+                        and self.confirm_untagged_panorama(filepath)
+                    ):
+                        # Treat the full image as an equirectangular panorama.
+                        metadata = {
+                            'full_width': width,
+                            'full_height': height,
+                            'cropped_width': width,
+                            'cropped_height': height,
+                            'cropped_x': 0,
+                            'cropped_y': 0
+                        }
+
+            if metadata:
+                # I tried passing just the image file path, but cross-site-scripting
+                # restrictions do not allow local file:// access.
+                # Solutions: simple server or data uri.
+                image = self.image_to_base64(filepath)
+                # Lazy loading: Create panorama_viewer only when a panorama is encountered.
+                # TODO: maybe unload it again after a certain amount of non-panorama images.
+                if not self.panorama_viewer_loaded:
+                    # 1. Load the panorama viewer.
+                    self.load_panorama_viewer(lambda: self.panorama_view.load_image(image, metadata, self.show_panorama))
+                else:
+                    # 2. Load the image into the panorama viewer.
+                    # 3. When finished, make it visible.
+                    self.panorama_view.load_image(image, metadata, self.show_panorama)
             else:
                 # It is a normal image.
                 self.hide_panorama()
@@ -121,6 +155,10 @@ class PanoramaPlugin(GObject.Object, Eog.WindowActivatable):
                 if self.panorama_viewer_loaded:
                     empty_image = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVQI12NgAAIAAAUAAeImBZsAAAAASUVORK5CYII='
                     self.panorama_view.load_image(empty_image, {})
+        except Exception as error:
+            print(error)
+            # Fallback to display as normal image.
+            self.hide_panorama()
 
 
 
@@ -128,11 +166,19 @@ class PanoramaPlugin(GObject.Object, Eog.WindowActivatable):
 
 
 
-    def use_panorama_viewer(self, filepath):
-        metadata = GExiv2.Metadata(filepath)
-        return metadata.get_tag_string('Xmp.GPano.ProjectionType') == 'equirectangular' \
-            and metadata.get_tag_string('Xmp.GPano.UsePanoramaViewer') != 'False'
-
+    def confirm_untagged_panorama(self, filepath):
+        dialog = Gtk.MessageDialog(
+            self.window,
+            Gtk.DialogFlags.MODAL,
+            Gtk.MessageType.QUESTION,
+            Gtk.ButtonsType.YES_NO,
+            "This 2:1 image has no GPano metadata. Display it as a panorama?"
+        )
+        dialog.set_title(os.path.basename(filepath))
+        try:
+            return dialog.run() == Gtk.ResponseType.YES
+        finally:
+            dialog.destroy()
 
 
     def get_pano_xmp(self, filepath):
@@ -141,7 +187,8 @@ class PanoramaPlugin(GObject.Object, Eog.WindowActivatable):
         Args:
             filepath: an image file to read
         Returns:
-            a dict containing XMP keys with their values
+            None if no recognized GPano tags are present, an empty dict if
+            the projection is unsupported, otherwise the panorama metadata.
         """
         metadata = GExiv2.Metadata(filepath)
         # For tags see: http://www.exiv2.org/tags.html
@@ -161,6 +208,15 @@ class PanoramaPlugin(GObject.Object, Eog.WindowActivatable):
             'Xmp.GPano.InitialViewPitchDegrees':      'initial_pitch',
             'Xmp.GPano.InitialViewRollDegrees':       'initial_roll'
         }
+        tags_gpano = ('Xmp.GPano.ProjectionType', 'Xmp.GPano.UsePanoramaViewer')
+        tags_gpano += tuple(tags_required) + tuple(tags_optional)
+        if not any(metadata.has_tag(tag) for tag in tags_gpano):
+            return None
+
+        if metadata.get_tag_string('Xmp.GPano.ProjectionType') != 'equirectangular' \
+                or metadata.get_tag_string('Xmp.GPano.UsePanoramaViewer') == 'False':
+            return {}
+
         result = {}
         for (tag, key) in tags_required.items():
             if metadata.has_tag(tag):
@@ -186,13 +242,31 @@ class PanoramaPlugin(GObject.Object, Eog.WindowActivatable):
         """
         if not self.panorama_viewer_loaded:
             self.image_view = self.window.get_view()      # EogScrollView
-            self.container = self.image_view.get_parent() # its parent, GtkOverlay
+            self.container = self.image_view.get_parent()
+            self.last_eog_zoom = self.image_view.get_zoom()
+            self.zoom_changed_handler = self.image_view.connect(
+                'zoom_changed', self.on_image_view_zoom_changed)
+            self.zoom_mode_handler = self.image_view.connect(
+                'notify::zoom-mode', self.on_image_view_zoom_mode_changed)
 
             # Create the panorama widget.
             self.panorama_view = PanoramaViewer(on_loaded_cb)
             self.panorama_view.show()
             
             self.panorama_viewer_loaded = True
+
+
+    def on_image_view_zoom_changed(self, image_view, zoom):
+        previous_zoom = self.last_eog_zoom
+        self.last_eog_zoom = zoom
+        if self.panorama_viewer_active and previous_zoom and zoom > 0:
+            self.panorama_view.zoom_by_factor(zoom / previous_zoom)
+
+
+    def on_image_view_zoom_mode_changed(self, image_view, pspec):
+        if (self.panorama_viewer_active and
+                image_view.get_zoom_mode() == Eog.ZoomMode.SHRINK_TO_FIT):
+            self.panorama_view.zoom_to_initial()
 
 
 
@@ -226,6 +300,7 @@ class PanoramaPlugin(GObject.Object, Eog.WindowActivatable):
 
     def show_panorama(self):
         """Show the panorama widget and hide the image viewer."""
+        self.last_eog_zoom = self.image_view.get_zoom()
         if not self.panorama_viewer_active:
             # I tried adding both widgets to the container and just toggling their 
             # visibility or adding them into a Gtk.Stack, but in both cases the 
@@ -311,6 +386,17 @@ class PanoramaViewer(WebKit2.WebView):
         pano_data = ', \n'.join(["%s: %d"%(key, value) for (key, value) in metadata.items()])
         script = "PSV.show_panorama('%s', {%s});"%(img_uri, pano_data)
         self.run_javascript(script)
+
+
+    def zoom_by_factor(self, factor):
+        """Apply an EOG zoom change to the panorama viewer."""
+        if factor > 0 and factor != 1:
+            self.run_javascript("PSV.zoom_by_factor(%r);" % factor)
+
+
+    def zoom_to_initial(self):
+        """Restore the initial panorama zoom level."""
+        self.run_javascript("PSV.zoom_to_initial();")
     
     
     

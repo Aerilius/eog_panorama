@@ -50939,6 +50939,7 @@ document.addEventListener("DOMContentLoaded", function(event) {
         
         // Set up zoom level.
         var zoom_level = get_zoom_level(pano_data, self.config.min_fov, self.config.max_fov);
+        self.prop.initial_zoom_level = zoom_level;
         
         // Set up orientation.
         var position = get_position(pano_data);
@@ -50957,6 +50958,21 @@ document.addEventListener("DOMContentLoaded", function(event) {
         }).then(function() {
             self.animate(position, 3000);
         });
+    };
+
+
+    PSV.zoom_by_factor = function(factor) {
+        var target_fov = 2 * Math.atan(
+            Math.tan(this.prop.vFov * Math.PI / 360) / factor
+        ) * 180 / Math.PI;
+        var zoom_level = 100 * (this.config.max_fov - target_fov)
+            / (this.config.max_fov - this.config.min_fov);
+        this.zoom(zoom_level);
+    };
+
+
+    PSV.zoom_to_initial = function() {
+        this.zoom(this.prop.initial_zoom_level);
     };
     
     
