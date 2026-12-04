@@ -50938,7 +50938,12 @@ document.addEventListener("DOMContentLoaded", function(event) {
         self.config.pano_data = pano_data;
         
         // Set up zoom level.
-        var zoom_level = get_zoom_level(pano_data, self.config.min_fov, self.config.max_fov);
+        var zoom_level = get_zoom_level(
+            pano_data,
+            self.config.min_fov,
+            self.config.max_fov,
+            self.config.default_fov
+        );
         self.prop.initial_zoom_level = zoom_level;
         
         // Set up orientation.
@@ -50976,7 +50981,7 @@ document.addEventListener("DOMContentLoaded", function(event) {
     };
     
     
-    function get_zoom_level(pano_data, min_fov, max_fov) {
+    function get_zoom_level(pano_data, min_fov, max_fov, default_fov) {
         var initial_fov;
         if (pano_data.initial_h_fov && pano_data.initial_h_fov != 0) {
             initial_fov = Math.max(min_fov, Math.min(pano_data.initial_h_fov, max_fov));
@@ -50984,7 +50989,7 @@ document.addEventListener("DOMContentLoaded", function(event) {
             // Match the initial zoom level to the cropped size.
             //var h_fov = 360 * pano_data.cropped_width / pano_data.full_width;
             var v_fov = 180 * pano_data.cropped_height / pano_data.full_height;
-            initial_fov = v_fov;
+            initial_fov = Math.min(v_fov, default_fov);
         }
         // from photo-sphere-viewer.js:212
         return 100 - 100 * (initial_fov - min_fov) / (max_fov - min_fov);
