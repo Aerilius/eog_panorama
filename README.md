@@ -34,7 +34,7 @@ implementation could be realized or even included into Eye of Gnome.
 
 ## Installation
 
-1. Copy the folder `eog_panorama` into `~/.local/share/eog/plugins/`
+1. Run `./install.sh` to copy the plugin into `~/.local/share/eog/plugins/` (or `$XDG_DATA_HOME/eog/plugins/` when `XDG_DATA_HOME` is set).
 
 2. Open Eye of Gnome and activate the plugin in **Edit → Preferences → Plugins**
 
