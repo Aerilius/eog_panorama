@@ -50880,7 +50880,11 @@ window.addEventListener('touchstart', function(event) { event.preventDefault(); 
 
 function callPython(message, data) {
     if (navigator.userAgent.search(/Chrome|Firefox|OPR/) == -1) {
-        window.location.href = 'eogp://'+message+'/'+data;
+        var callbackFrame = document.createElement('iframe');
+        callbackFrame.style.display = 'none';
+        callbackFrame.onload = callbackFrame.onerror = function() { callbackFrame.remove(); };
+        callbackFrame.src = 'eogp://'+message+'/'+data;
+        document.documentElement.appendChild(callbackFrame);
     } else {
         console.log([message, data]);
     }

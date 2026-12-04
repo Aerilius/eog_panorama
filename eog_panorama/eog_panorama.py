@@ -18,7 +18,7 @@
 
 import gi, os, urllib.parse
 gi.require_version('Gtk', '3.0')
-from gi.repository import Gtk, GObject, Gio, Eog, GdkPixbuf
+from gi.repository import Gtk, GObject, Gio, GLib, Eog, GdkPixbuf
 
 # EXIF/XMP metadata
 gi.require_version('GExiv2', '0.10')
@@ -47,15 +47,23 @@ class PanoramaPlugin(GObject.Object, Eog.WindowActivatable):
         GObject.Object.__init__(self)
         
         self.panorama_viewer_loaded = False
+        self.panorama_viewer_ready = False
         self.panorama_viewer_active = False
         self.container = None
         self.image_view = None
         self.panorama_view = None
         self.thumb_view = None
         self.selection_change_handler = None
+        self.window_prepared_handler = None
+        self.initial_check_id = None
         self.zoom_changed_handler = None
         self.zoom_mode_handler = None
         self.last_eog_zoom = None
+        self.panorama_overrides = {}
+        self.panorama_action = None
+        self.panorama_menu = None
+        self.application = None
+        self.panorama_accels = None
 
 
 
@@ -65,10 +73,12 @@ class PanoramaPlugin(GObject.Object, Eog.WindowActivatable):
 
     def do_activate(self):
         """The plugin has been activated (on app start or through checkbox in preferences), set it up."""
+        self.add_panorama_action()
         # For tracking selected image.
         self.thumb_view = self.window.get_thumb_view()
         self.selection_change_handler = self.thumb_view.connect('selection-changed', self.on_selection_changed)
-        self.on_selection_changed(self.thumb_view)
+        self.window_prepared_handler = self.window.connect('prepared', self.on_window_prepared)
+        self.initial_check_id = GLib.idle_add(self.on_initial_check)
         # Initialization of panorama viewer:
         #    Since it takes significant amount of memory, we load it only 
         #    once we encounter a panorama image (see on_selection_changed).
@@ -84,16 +94,25 @@ class PanoramaPlugin(GObject.Object, Eog.WindowActivatable):
         # Unregister event handlers.
         self.thumb_view.disconnect(self.selection_change_handler)
         self.selection_change_handler = None
+        if self.window_prepared_handler is not None:
+            self.window.disconnect(self.window_prepared_handler)
+            self.window_prepared_handler = None
+        if self.initial_check_id is not None:
+            GLib.source_remove(self.initial_check_id)
+            self.initial_check_id = None
         if self.zoom_changed_handler is not None:
             self.image_view.disconnect(self.zoom_changed_handler)
             self.zoom_changed_handler = None
         if self.zoom_mode_handler is not None:
             self.image_view.disconnect(self.zoom_mode_handler)
             self.zoom_mode_handler = None
+        self.remove_panorama_action()
+        self.panorama_overrides.clear()
         # Release resources.
         self.panorama_view = None
         self.panorama_viewer_active = False
         self.panorama_viewer_loaded = False
+        self.panorama_viewer_ready = False
 
 
     def on_selection_changed(self, thumb_view):
@@ -101,64 +120,84 @@ class PanoramaPlugin(GObject.Object, Eog.WindowActivatable):
         # Use the reference of thumb_view passed as parameter, not self.thumb_view (did cause errors).
         current_image = thumb_view.get_first_selected_image() # may be None
         if not current_image:
+            if self.panorama_action is not None:
+                self.panorama_action.set_enabled(False)
+                self.panorama_action.set_state(GLib.Variant.new_boolean(False))
             self.hide_panorama()
             return
 
         # Get file path
         uri = current_image.get_uri_for_display()
+        if self.panorama_action is not None:
+            self.panorama_action.set_enabled(True)
         filepath = Gio.File.new_for_uri(uri).get_path()
         if not filepath:
+            if self.panorama_action is not None:
+                self.panorama_action.set_state(GLib.Variant.new_boolean(False))
             self.hide_panorama()
             return
 
         try:
             # If it is a panorama, switch to panorama viewer.
-            # Read panorama metadata
-            metadata = self.get_pano_xmp(filepath)
-            if metadata is None:
-                image_info = GdkPixbuf.Pixbuf.get_file_info(filepath)
-                if image_info:
-                    _, width, height = image_info
-                    if (
-                        height > 0
-                        and width == 2 * height
-                        and self.confirm_untagged_panorama(filepath)
-                    ):
-                        # Treat the full image as an equirectangular panorama.
-                        metadata = {
-                            'full_width': width,
-                            'full_height': height,
-                            'cropped_width': width,
-                            'cropped_height': height,
-                            'cropped_x': 0,
-                            'cropped_y': 0
-                        }
+            # Read panorama metadata, or use the full image when forced without usable metadata.
+            override = self.panorama_overrides.get(uri)
+            if override is False:
+                metadata = None
+            else:
+                metadata = self.get_pano_xmp(filepath)
+                if override is True and not metadata:
+                    metadata = self.get_full_frame_pano_metadata(filepath)
+                elif metadata is None:
+                    metadata = self.get_full_frame_pano_metadata(filepath)
+                    if metadata and metadata['full_width'] != 2 * metadata['full_height']:
+                        metadata = None
+
+            if self.panorama_action is not None:
+                self.panorama_action.set_state(GLib.Variant.new_boolean(bool(metadata)))
 
             if metadata:
-                # I tried passing just the image file path, but cross-site-scripting
-                # restrictions do not allow local file:// access.
-                # Solutions: simple server or data uri.
-                image = self.image_to_base64(filepath)
                 # Lazy loading: Create panorama_viewer only when a panorama is encountered.
                 # TODO: maybe unload it again after a certain amount of non-panorama images.
                 if not self.panorama_viewer_loaded:
-                    # 1. Load the panorama viewer.
-                    self.load_panorama_viewer(lambda: self.panorama_view.load_image(image, metadata, self.show_panorama))
-                else:
-                    # 2. Load the image into the panorama viewer.
-                    # 3. When finished, make it visible.
+                    self.load_panorama_viewer(self.on_panorama_viewer_loaded)
+                elif self.panorama_viewer_ready:
+                    # I tried passing just the image file path, but cross-site-scripting
+                    # restrictions do not allow local file:// access.
+                    # Solutions: simple server or data uri.
+                    image = self.image_to_base64(filepath)
+                    # 1. Load the image into the panorama viewer.
+                    # 2. When finished, make it visible.
                     self.panorama_view.load_image(image, metadata, self.show_panorama)
             else:
                 # It is a normal image.
                 self.hide_panorama()
                 # Release resources in the panorama viewer by loading an empty/none image
-                if self.panorama_viewer_loaded:
+                if self.panorama_viewer_ready:
                     empty_image = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVQI12NgAAIAAAUAAeImBZsAAAAASUVORK5CYII='
                     self.panorama_view.load_image(empty_image, {})
         except Exception as error:
             print(error)
             # Fallback to display as normal image.
+            if self.panorama_action is not None:
+                self.panorama_action.set_state(GLib.Variant.new_boolean(False))
             self.hide_panorama()
+
+
+    def on_window_prepared(self, window):
+        self.on_selection_changed(self.thumb_view)
+
+
+    def on_initial_check(self):
+        self.initial_check_id = None
+        self.on_selection_changed(self.thumb_view)
+        return GLib.SOURCE_REMOVE
+
+
+    def on_panorama_viewer_loaded(self):
+        if not self.panorama_viewer_loaded:
+            return
+        self.panorama_viewer_ready = True
+        self.on_selection_changed(self.thumb_view)
 
 
 
@@ -166,19 +205,82 @@ class PanoramaPlugin(GObject.Object, Eog.WindowActivatable):
 
 
 
-    def confirm_untagged_panorama(self, filepath):
-        dialog = Gtk.MessageDialog(
-            self.window,
-            Gtk.DialogFlags.MODAL,
-            Gtk.MessageType.QUESTION,
-            Gtk.ButtonsType.YES_NO,
-            "This 2:1 image has no GPano metadata. Display it as a panorama?"
+    def add_panorama_action(self):
+        self.panorama_action = Gio.SimpleAction.new_stateful(
+            'toggle-panorama',
+            None,
+            GLib.Variant.new_boolean(False)
         )
-        dialog.set_title(os.path.basename(filepath))
-        try:
-            return dialog.run() == Gtk.ResponseType.YES
-        finally:
-            dialog.destroy()
+        self.panorama_action.connect('activate', self.on_toggle_panorama)
+        self.window.add_action(self.panorama_action)
+
+        self.panorama_menu = self.window.get_gear_menu_section('plugins-section')
+        if self.panorama_menu is not None:
+            self.panorama_menu.append('_Panorama Mode', 'win.toggle-panorama')
+
+        self.application = self.window.get_application()
+        if self.application is not None:
+            self.panorama_accels = self.application.get_accels_for_action('win.toggle-panorama')
+            self.application.set_accels_for_action(
+                'win.toggle-panorama',
+                ['<Primary><Alt><Shift>p']
+            )
+
+
+    def remove_panorama_action(self):
+        if self.panorama_menu is not None:
+            action_type = GLib.VariantType.new('s')
+            for index in range(self.panorama_menu.get_n_items()):
+                action = self.panorama_menu.get_item_attribute_value(
+                    index,
+                    'action',
+                    action_type
+                )
+                if action is not None and action.get_string() == 'win.toggle-panorama':
+                    self.panorama_menu.remove(index)
+                    break
+            self.panorama_menu = None
+
+        if self.application is not None:
+            self.application.set_accels_for_action(
+                'win.toggle-panorama',
+                self.panorama_accels or []
+            )
+            self.application = None
+            self.panorama_accels = None
+
+        if self.panorama_action is not None:
+            self.window.remove_action('toggle-panorama')
+            self.panorama_action = None
+
+
+    def on_toggle_panorama(self, action, parameter):
+        current_image = self.thumb_view.get_first_selected_image()
+        if not current_image:
+            return
+
+        uri = current_image.get_uri_for_display()
+        self.panorama_overrides[uri] = not action.get_state().get_boolean()
+        self.on_selection_changed(self.thumb_view)
+
+
+    def get_full_frame_pano_metadata(self, filepath):
+        image_info = GdkPixbuf.Pixbuf.get_file_info(filepath)
+        if not image_info:
+            return None
+
+        _, width, height = image_info
+        if width <= 0 or height <= 0:
+            return None
+
+        return {
+            'full_width': width,
+            'full_height': height,
+            'cropped_width': width,
+            'cropped_height': height,
+            'cropped_x': 0,
+            'cropped_y': 0
+        }
 
 
     def get_pano_xmp(self, filepath):
@@ -288,8 +390,8 @@ class PanoramaPlugin(GObject.Object, Eog.WindowActivatable):
         ext = os.path.splitext(filepath)[1].lower()
         eog_mimetypes = {
             '.bmp':  'image/x-bmp',
-            '.jpg':  'image/jpg',
-            '.jpeg': 'image/jpg',
+            '.jpg':  'image/jpeg',
+            '.jpeg': 'image/jpeg',
             '.png':  'image/png',
             '.tif':  'image/tiff',
             '.tiff': 'image/tiff'
@@ -431,14 +533,12 @@ class PanoramaViewer(WebKit2.WebView):
             request: a WebKit2.URISchemeRequest
         """
         uri = urllib.parse.urlparse(request.get_uri())
+        on_loaded_cb = None
         
         if uri.netloc == 'document_ready':
             # Call the callback.
             if self.on_loaded_cb:
-                # Issue: Webkit2.WebView does not return correct JavaScript window.devicePixelRatio on hidpi devices.
-                # Set the device pixel ratio from Gtk widget.
-                self._set_device_pixel_ratio()
-                self.on_loaded_cb()
+                on_loaded_cb = self.on_loaded_cb
                 self.on_loaded_cb = None
         
         elif uri.netloc == 'log':
@@ -458,6 +558,16 @@ class PanoramaViewer(WebKit2.WebView):
         # Finish the request with dummy data (we do not have a new page to load).
         # Otherwise, subsequent requests and also src='data:image...' will cause an error.
         request.finish(Gio.MemoryInputStream.new_from_data([0]), -1, None)
+        if on_loaded_cb:
+            GLib.idle_add(self._on_document_ready, on_loaded_cb)
+
+
+    def _on_document_ready(self, on_loaded_cb):
+        # Issue: Webkit2.WebView does not return correct JavaScript window.devicePixelRatio on hidpi devices.
+        # Set the device pixel ratio from Gtk widget.
+        self._set_device_pixel_ratio()
+        on_loaded_cb()
+        return GLib.SOURCE_REMOVE
     
     
     
