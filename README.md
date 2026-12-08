@@ -21,21 +21,28 @@ implementation could be realized or even included into Eye of Gnome.
 
 ## Requirements
 
-- A recent distribution with Eye of Gnome 3+, **Python3**, Gtk+3, **WebKit2** (tested on Ubuntu 16.10)
+- Eye of GNOME 3+, **Python 3**, GTK+ 3, WebKit2GTK, and GObject introspection bindings.
+- Ubuntu 24.04 uses WebKit2GTK 4.1. Older distributions with WebKit2GTK 4.0 are also supported.
 
-- **GObject bindings to Exiv2** are likely already installed as dependency of other softwares, if not do `sudo apt install gir1.2-gexiv2-0.10`
+- Install the runtime dependencies on Ubuntu 24.04 with:
+
+  ```sh
+  sudo apt install eog python3-gi gir1.2-gtk-3.0 gir1.2-gexiv2-0.10 gir1.2-webkit2-4.1
+  ```
+
+- On older distributions, install the WebKit2GTK 4.0 introspection package instead of `gir1.2-webkit2-4.1`.
 
 ## Installation
 
-1. Copy the folder `eog_panorama` into `~/.local/share/eog/plugins/`
+1. Run `./install.sh` to copy the plugin into `~/.local/share/eog/plugins/` (or `$XDG_DATA_HOME/eog/plugins/` when `XDG_DATA_HOME` is set).
 
 2. Open Eye of Gnome and activate the plugin in **Edit → Preferences → Plugins**
 
 ## Usage
 
-While browsing images, panorama photos are automatically detected by their Photo Sphere metadata.
+While browsing images, panoramas with Photo Sphere metadata and untagged images with an exact 2:1 aspect ratio are detected automatically. Use **Panorama Mode** in the application menu or press **Ctrl+Alt+Shift+P** to toggle panorama mode for the selected image. This can disable automatic detection for an image or force panorama mode on for an image without panorama metadata.
 
-If a panorama photo is not displayed as panorama, ensure that it has the required metadata:
+If a tagged panorama is not displayed as a panorama, ensure that it has the required metadata:
 
 1. Open **Image → Properties → Details**
 
