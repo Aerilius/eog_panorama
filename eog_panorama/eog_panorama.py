@@ -35,6 +35,10 @@ from gi.repository import WebKit2
 import base64
 
 
+def is_probable_spherical_aspect_ratio(width, height):
+    return width > 0 and height > 0 and 5 * abs(width - 2 * height) <= height
+
+
 
 class PanoramaPlugin(GObject.Object, Eog.WindowActivatable):
     # Override EogWindowActivatable's window property
@@ -149,7 +153,8 @@ class PanoramaPlugin(GObject.Object, Eog.WindowActivatable):
                     metadata = self.get_full_frame_pano_metadata(filepath)
                 elif metadata is None:
                     metadata = self.get_full_frame_pano_metadata(filepath)
-                    if metadata and metadata['full_width'] != 2 * metadata['full_height']:
+                    if metadata and not is_probable_spherical_aspect_ratio(
+                            metadata['full_width'], metadata['full_height']):
                         metadata = None
 
             if self.panorama_action is not None:
