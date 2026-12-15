@@ -50976,10 +50976,11 @@ document.addEventListener("DOMContentLoaded", function(event) {
     
     
     function get_position(pano_data) {
-        if (pano_data.initial_heading && pano_data.initial_pitch) {
+        if (typeof pano_data.initial_heading === 'number' &&
+                typeof pano_data.initial_pitch === 'number') {
             return {
-                latitude:  pano_data.initial_heading,
-                longitude: pano_data.initial_pitch
+                longitude: pano_data.initial_heading * Math.PI / 180,
+                latitude:  pano_data.initial_pitch * Math.PI / 180
             };
         } else {
             // Fallback to the center of the image.
@@ -50993,10 +50994,10 @@ document.addEventListener("DOMContentLoaded", function(event) {
     
     function offset_position_by_fraction(position, dx, dy) {
         var result = {};
-        if (position.latitude)  result.latitude  = position.latitude * (1 + dx);
-        if (position.longitude) result.longitude = position.longitude * (1 + dy);
-        if (position.x) result.x = position.x * (1 + dx);
-        if (position.y) result.y = position.y * (1 + dy);
+        if (position.latitude !== undefined)  result.latitude  = position.latitude * (1 + dx);
+        if (position.longitude !== undefined) result.longitude = position.longitude * (1 + dy);
+        if (position.x !== undefined) result.x = position.x * (1 + dx);
+        if (position.y !== undefined) result.y = position.y * (1 + dy);
         return result;
     }
     
