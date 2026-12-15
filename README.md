@@ -40,9 +40,11 @@ implementation could be realized or even included into Eye of Gnome.
 
 ## Usage
 
-While browsing images, panoramas with Photo Sphere metadata and untagged images with an exact 2:1 aspect ratio are detected automatically. Use **Panorama Mode** in the application menu or press **Ctrl+Alt+Shift+P** to toggle panorama mode for the selected image. This can disable automatic detection for an image or force panorama mode on for an image without panorama metadata.
+While browsing images, panoramas with Photo Sphere metadata and untagged images within 5% of a 2:1 aspect ratio are detected automatically. This includes `example2.jpg` (about 0.544% from 2:1). Use **Panorama Mode** in the application menu or press **Ctrl+Alt+Shift+P** to toggle panorama mode for the selected image. This can disable automatic detection for an image or force panorama mode on for an image without panorama metadata.
 
 Tagged GPano equirectangular and cylindrical projections are supported. Cylindrical images use their declared crop dimensions to map the image and limit vertical viewing; missing or unsupported projection metadata is not treated as cylindrical.
+
+Detection decisions are logged to the console only when EOG debugging is enabled with `EOG_DEBUG` or `EOG_DEBUG_PLUGINS`. The messages include image dimensions, GPano/projection status, the ratio check, override state, and the decision reason. Logs include a diagnostic build ID (`auto-detect-5pct-2`); this identifies the diagnostic code and is not a release version.
 
 If a tagged panorama is not displayed as a panorama, ensure that it has the required metadata:
 

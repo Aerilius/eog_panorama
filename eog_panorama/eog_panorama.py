@@ -35,6 +35,22 @@ from gi.repository import WebKit2
 import base64
 
 
+DIAGNOSTIC_BUILD_ID = 'auto-detect-5pct-2'
+UNTAGGED_PANORAMA_RATIO_TOLERANCE = 0.05
+
+
+def is_untagged_panorama_ratio(width, height):
+    """Return whether positive image dimensions are within 5% of a 2:1 ratio."""
+    if width <= 0 or height <= 0:
+        return False
+    return abs(width - 2 * height) / (2 * height) <= UNTAGGED_PANORAMA_RATIO_TOLERANCE
+
+
+def eog_debug_enabled():
+    """Match EOG's environment switches for all and plugin-specific debugging."""
+    return 'EOG_DEBUG' in os.environ or 'EOG_DEBUG_PLUGINS' in os.environ
+
+
 class PanoramaPlugin(GObject.Object, Eog.WindowActivatable):
     # Override EogWindowActivatable's window property
     # This is the EogWindow this plugin instance has been activated for
@@ -136,20 +152,52 @@ class PanoramaPlugin(GObject.Object, Eog.WindowActivatable):
             self.hide_panorama()
             return
 
+        diagnostics = {
+            'gpano_metadata_present': None,
+            'projection_tag_present': None,
+            'projection': None
+        }
+        dimensions = None
+        override = self.panorama_overrides.get(uri)
+        decision_logged = False
         try:
             # If it is a panorama, switch to panorama viewer.
             # Read panorama metadata, or use the full image when forced without usable metadata.
-            override = self.panorama_overrides.get(uri)
+            dimensions = self.get_image_dimensions(filepath)
             if override is False:
                 metadata = None
+                reason = 'disabled by per-image override'
             else:
-                metadata = self.get_pano_xmp(filepath)
+                metadata = self.get_pano_xmp(filepath, diagnostics)
                 if override is True and not metadata:
-                    metadata = self.get_full_frame_pano_metadata(filepath)
+                    metadata = self.get_full_frame_pano_metadata(filepath, dimensions)
+                    reason = (
+                        'forced by per-image override'
+                        if metadata else 'force-on override, but image dimensions are invalid'
+                    )
                 elif metadata is None:
-                    metadata = self.get_full_frame_pano_metadata(filepath)
-                    if metadata and metadata['full_width'] != 2 * metadata['full_height']:
+                    if dimensions and is_untagged_panorama_ratio(*dimensions):
+                        metadata = self.get_full_frame_pano_metadata(filepath, dimensions)
+                        reason = (
+                            'untagged image is within 5% of 2:1'
+                            if metadata else 'image dimensions are invalid'
+                        )
+                    else:
                         metadata = None
+                        reason = (
+                            'invalid image dimensions'
+                            if not dimensions or min(dimensions) <= 0
+                            else 'untagged image is outside the 5% 2:1 tolerance'
+                        )
+                elif metadata:
+                    reason = 'supported GPano projection metadata'
+                else:
+                    reason = 'GPano metadata is unsupported or disables panorama viewing'
+
+            self.log_detection_decision(
+                dimensions, diagnostics, override, bool(metadata), reason
+            )
+            decision_logged = True
 
             if self.panorama_action is not None:
                 self.panorama_action.set_state(GLib.Variant.new_boolean(bool(metadata)))
@@ -175,6 +223,11 @@ class PanoramaPlugin(GObject.Object, Eog.WindowActivatable):
                     empty_image = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVQI12NgAAIAAAUAAeImBZsAAAAASUVORK5CYII='
                     self.panorama_view.load_image(empty_image, {})
         except Exception as error:
+            if not decision_logged:
+                self.log_detection_decision(
+                    dimensions, diagnostics, override, False,
+                    'detection failed: %s' % error
+                )
             print(error)
             # Fallback to display as normal image.
             if self.panorama_action is not None:
@@ -262,13 +315,71 @@ class PanoramaPlugin(GObject.Object, Eog.WindowActivatable):
         self.panorama_overrides[uri] = not action.get_state().get_boolean()
         self.on_selection_changed(self.thumb_view)
 
-
-    def get_full_frame_pano_metadata(self, filepath):
+    def get_image_dimensions(self, filepath):
         image_info = GdkPixbuf.Pixbuf.get_file_info(filepath)
         if not image_info:
             return None
-
         _, width, height = image_info
+        return width, height
+
+
+    def log_detection_decision(self, dimensions, diagnostics, override, detected, reason):
+        if not eog_debug_enabled():
+            return
+
+        if dimensions:
+            width, height = dimensions
+            if width > 0 and height > 0:
+                ratio = width / height
+                deviation = abs(width - 2 * height) / (2 * height)
+                aspect_ratio = '%.6f' % ratio
+                ratio_check = 'pass' if deviation <= UNTAGGED_PANORAMA_RATIO_TOLERANCE else 'fail'
+                deviation_text = '%.3f%%' % (deviation * 100)
+            else:
+                aspect_ratio = 'invalid'
+                ratio_check = 'invalid'
+                deviation_text = 'n/a'
+            dimensions_text = '%sx%s' % (width, height)
+        else:
+            dimensions_text = 'unavailable'
+            aspect_ratio = 'unavailable'
+            ratio_check = 'unavailable'
+            deviation_text = 'n/a'
+
+        override_text = {
+            None: 'auto',
+            True: 'force-on',
+            False: 'force-off'
+        }[override]
+        gpano_present = diagnostics['gpano_metadata_present']
+        projection_present = diagnostics['projection_tag_present']
+        print(
+            '[eog-panorama] diagnostic_build=%s detection dimensions=%s '
+            'gpano_metadata=%s projection_tag=%s projection=%s aspect_ratio=%s '
+            'untagged_ratio_check=%s deviation=%s tolerance=%.3f%% override=%s '
+            'result=%s reason=%s' % (
+                DIAGNOSTIC_BUILD_ID,
+                dimensions_text,
+                'not-checked' if gpano_present is None else str(gpano_present).lower(),
+                'not-checked' if projection_present is None else str(projection_present).lower(),
+                diagnostics['projection'] or 'none',
+                aspect_ratio,
+                ratio_check,
+                deviation_text,
+                UNTAGGED_PANORAMA_RATIO_TOLERANCE * 100,
+                override_text,
+                'panorama' if detected else 'not-panorama',
+                reason
+            )
+        )
+
+
+    def get_full_frame_pano_metadata(self, filepath, dimensions=None):
+        dimensions = dimensions or self.get_image_dimensions(filepath)
+        if not dimensions:
+            return None
+
+        width, height = dimensions
         if width <= 0 or height <= 0:
             return None
 
@@ -282,7 +393,7 @@ class PanoramaPlugin(GObject.Object, Eog.WindowActivatable):
         }
 
 
-    def get_pano_xmp(self, filepath):
+    def get_pano_xmp(self, filepath, diagnostics=None):
         """Read XMP panorama metadata of an image file.
 
         Args:
@@ -311,10 +422,19 @@ class PanoramaPlugin(GObject.Object, Eog.WindowActivatable):
         }
         tags_gpano = ('Xmp.GPano.ProjectionType', 'Xmp.GPano.UsePanoramaViewer')
         tags_gpano += tuple(tags_required) + tuple(tags_optional)
-        if not any(metadata.has_tag(tag) for tag in tags_gpano):
+        gpano_metadata_present = any(metadata.has_tag(tag) for tag in tags_gpano)
+        projection_tag_present = metadata.has_tag('Xmp.GPano.ProjectionType')
+        projection = metadata.get_tag_string('Xmp.GPano.ProjectionType') \
+            if projection_tag_present else None
+        if diagnostics is not None:
+            diagnostics.update({
+                'gpano_metadata_present': gpano_metadata_present,
+                'projection_tag_present': projection_tag_present,
+                'projection': projection
+            })
+        if not gpano_metadata_present:
             return None
 
-        projection = metadata.get_tag_string('Xmp.GPano.ProjectionType')
         if projection not in ('equirectangular', 'cylindrical') \
                 or metadata.get_tag_string('Xmp.GPano.UsePanoramaViewer') == 'False':
             return {}
