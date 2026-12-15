@@ -133,10 +133,13 @@ class UntaggedDetectionTests(unittest.TestCase):
     def test_example2_dimensions_are_within_the_narrow_ratio_tolerance(self):
         self.assertTrue(PLUGIN.is_untagged_panorama_ratio(6288, 3127))
 
-    def test_ratio_tolerance_boundary_and_outside_value(self):
-        self.assertTrue(PLUGIN.is_untagged_panorama_ratio(20119, 10000))
-        self.assertTrue(PLUGIN.is_untagged_panorama_ratio(20120, 10000))
-        self.assertFalse(PLUGIN.is_untagged_panorama_ratio(20121, 10000))
+    def test_ratio_tolerance_is_five_percent_on_both_sides(self):
+        for dimensions in ((20980, 10000), (21000, 10000), (19020, 10000), (19000, 10000)):
+            with self.subTest(dimensions=dimensions):
+                self.assertTrue(PLUGIN.is_untagged_panorama_ratio(*dimensions))
+        for dimensions in ((21020, 10000), (18980, 10000)):
+            with self.subTest(dimensions=dimensions):
+                self.assertFalse(PLUGIN.is_untagged_panorama_ratio(*dimensions))
 
     def test_invalid_dimensions_are_never_auto_detected(self):
         for dimensions in ((0, 1000), (2000, 0), (-1, 1000), (2000, -1)):
@@ -157,15 +160,15 @@ class UntaggedDetectionTests(unittest.TestCase):
                     },
                     None,
                     True,
-                    'untagged image is within 0.6% of 2:1'
+                    'untagged image is within 5% of 2:1'
                 )
 
         log = output.getvalue()
-        self.assertIn('diagnostic_build=auto-detect-0.6pct-1', log)
+        self.assertIn('diagnostic_build=auto-detect-5pct-2', log)
         self.assertIn('dimensions=6288x3127', log)
         self.assertIn('gpano_metadata=false projection_tag=false', log)
         self.assertIn('aspect_ratio=2.010873', log)
-        self.assertIn('untagged_ratio_check=pass deviation=0.544%', log)
+        self.assertIn('untagged_ratio_check=pass deviation=0.544% tolerance=5.000%', log)
         self.assertIn('override=auto result=panorama', log)
 
     def test_detection_diagnostics_are_quiet_without_eog_debug_enabled(self):
@@ -182,7 +185,7 @@ class UntaggedDetectionTests(unittest.TestCase):
                     },
                     None,
                     True,
-                    'untagged image is within 0.6% of 2:1'
+                    'untagged image is within 5% of 2:1'
                 )
 
         self.assertEqual(output.getvalue(), '')

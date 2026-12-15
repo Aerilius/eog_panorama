@@ -35,12 +35,12 @@ from gi.repository import WebKit2
 import base64
 
 
-DIAGNOSTIC_BUILD_ID = 'auto-detect-0.6pct-1'
-UNTAGGED_PANORAMA_RATIO_TOLERANCE = 0.006
+DIAGNOSTIC_BUILD_ID = 'auto-detect-5pct-2'
+UNTAGGED_PANORAMA_RATIO_TOLERANCE = 0.05
 
 
 def is_untagged_panorama_ratio(width, height):
-    """Return whether positive image dimensions are within 0.6% of a 2:1 ratio."""
+    """Return whether positive image dimensions are within 5% of a 2:1 ratio."""
     if width <= 0 or height <= 0:
         return False
     return abs(width - 2 * height) / (2 * height) <= UNTAGGED_PANORAMA_RATIO_TOLERANCE
@@ -179,7 +179,7 @@ class PanoramaPlugin(GObject.Object, Eog.WindowActivatable):
                     if dimensions and is_untagged_panorama_ratio(*dimensions):
                         metadata = self.get_full_frame_pano_metadata(filepath, dimensions)
                         reason = (
-                            'untagged image is within 0.6% of 2:1'
+                            'untagged image is within 5% of 2:1'
                             if metadata else 'image dimensions are invalid'
                         )
                     else:
@@ -187,7 +187,7 @@ class PanoramaPlugin(GObject.Object, Eog.WindowActivatable):
                         reason = (
                             'invalid image dimensions'
                             if not dimensions or min(dimensions) <= 0
-                            else 'untagged image is outside the 0.6% 2:1 tolerance'
+                            else 'untagged image is outside the 5% 2:1 tolerance'
                         )
                 elif metadata:
                     reason = 'supported GPano projection metadata'
@@ -356,7 +356,7 @@ class PanoramaPlugin(GObject.Object, Eog.WindowActivatable):
         print(
             '[eog-panorama] diagnostic_build=%s detection dimensions=%s '
             'gpano_metadata=%s projection_tag=%s projection=%s aspect_ratio=%s '
-            'untagged_ratio_check=%s deviation=%s tolerance=0.600%% override=%s '
+            'untagged_ratio_check=%s deviation=%s tolerance=%.3f%% override=%s '
             'result=%s reason=%s' % (
                 DIAGNOSTIC_BUILD_ID,
                 dimensions_text,
@@ -366,6 +366,7 @@ class PanoramaPlugin(GObject.Object, Eog.WindowActivatable):
                 aspect_ratio,
                 ratio_check,
                 deviation_text,
+                UNTAGGED_PANORAMA_RATIO_TOLERANCE * 100,
                 override_text,
                 'panorama' if detected else 'not-panorama',
                 reason
