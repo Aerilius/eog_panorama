@@ -40,7 +40,7 @@ implementation could be realized or even included into Eye of Gnome.
 
 ## Usage
 
-While browsing images, panoramas with Photo Sphere metadata and untagged images with an aspect ratio within 10% of 2:1 are detected automatically. Use **Panorama Mode** in the application menu or press **Ctrl+Alt+Shift+P** to toggle panorama mode for the selected image. This can disable automatic detection for an image or force panorama mode on for an image without panorama metadata.
+While browsing images, panoramas with Photo Sphere metadata and untagged images with an exact 2:1 aspect ratio are detected automatically. Use **Panorama Mode** in the application menu or press **Ctrl+Alt+Shift+P** to toggle panorama mode for the selected image. This can disable automatic detection for an image or force panorama mode on for an image without panorama metadata.
 
 If a tagged panorama is not displayed as a panorama, ensure that it has the required metadata:
 
