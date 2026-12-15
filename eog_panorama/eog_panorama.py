@@ -50,6 +50,7 @@ class PanoramaPlugin(GObject.Object, Eog.WindowActivatable):
         self.panorama_view = None
         self.thumb_view = None
         self.selection_change_handler = None
+        self.selection_request_id = 0
 
 
 
@@ -71,6 +72,7 @@ class PanoramaPlugin(GObject.Object, Eog.WindowActivatable):
 
     def do_deactivate(self):
         """The plugin has been deactivated, clean everything up."""
+        self.selection_request_id += 1
         # Remove all modifications and added widgets from the UI scene graph.
         # (In this implementation same as when hiding the panorama.)
         self.hide_panorama()
@@ -85,6 +87,8 @@ class PanoramaPlugin(GObject.Object, Eog.WindowActivatable):
 
     def on_selection_changed(self, thumb_view):
         """An image has been selected."""
+        self.selection_request_id += 1
+        request_id = self.selection_request_id
         # Use the reference of thumb_view passed as parameter, not self.thumb_view (did cause errors).
         current_image = thumb_view.get_first_selected_image() # may be None
         if current_image:
@@ -104,12 +108,10 @@ class PanoramaPlugin(GObject.Object, Eog.WindowActivatable):
                     # Lazy loading: Create panorama_viewer only when a panorama is encountered.
                     # TODO: maybe unload it again after a certain amount of non-panorama images.
                     if not self.panorama_viewer_loaded:
-                        # 1. Load the panorama viewer.
-                        self.load_panorama_viewer(lambda: self.panorama_view.load_image(image, metadata, self.show_panorama) )
-                    else:
-                        # 2. Load the image into the panorama viewer.
-                        # 3. When finished, make it visible.
-                        self.panorama_view.load_image(image, metadata, self.show_panorama)
+                        self.load_panorama_viewer()
+                    # The callback may arrive after EOG has selected another image.
+                    on_completed = lambda: self.show_panorama() if request_id == self.selection_request_id else None
+                    self.panorama_view.load_image(image, metadata, on_completed)
                 except Exception as error:
                     print(error)
                     # Fallback to display as normal image.
@@ -174,22 +176,19 @@ class PanoramaPlugin(GObject.Object, Eog.WindowActivatable):
 
 
 
-    def load_panorama_viewer(self, on_loaded_cb = None):
+    def load_panorama_viewer(self):
         """Initialize the panorama viewer widget.
 
-        Args:
-            on_loaded_cb: an optional callback function/lambda that is called 
-                          after loading of the panorama widget completes.
         Note:
             Instantiation of the WebView is synchronous, but loading of html is asynchronous.
-            For subsequently interacting with the document, pass a callback.
+            PanoramaViewer queues image requests until the document is ready.
         """
         if not self.panorama_viewer_loaded:
             self.image_view = self.window.get_view()      # EogScrollView
             self.container = self.image_view.get_parent() # its parent, GtkOverlay
 
             # Create the panorama widget.
-            self.panorama_view = PanoramaViewer(on_loaded_cb)
+            self.panorama_view = PanoramaViewer()
             self.panorama_view.show()
             
             self.panorama_viewer_loaded = True
@@ -255,18 +254,13 @@ class PanoramaViewer(WebKit2.WebView):
     
     
     
-    def __init__(self, on_loaded_cb = None):
-        """Initialize the panorama viewer widget.
-
-        Args:
-            on_loaded_cb: an optional callback function/lambda that is called 
-                          after loading of the panorama widget completes.
-        """
+    def __init__(self):
+        """Initialize the panorama viewer widget."""
         super(PanoramaViewer, self).__init__()
-        # Callback for when loading of the WebView completed.
-        self.on_loaded_cb = on_loaded_cb
-        # Callback for when loading of an image completed.
-        self.pending_on_completed_cb = None
+        self.document_ready = False
+        self.image_request_id = 0
+        self.pending_image = None
+        self.pending_on_completed_callbacks = {}
         
         # Settings
         websettings = WebKit2.Settings()
@@ -306,10 +300,23 @@ class PanoramaViewer(WebKit2.WebView):
             on_completed_cb: an optional callback function/lambda that is called 
                              after loading of the image completes.
         """
-        self.pending_on_completed_cb = on_completed_cb
-        
+        self.image_request_id += 1
+        request_id = self.image_request_id
+        self.pending_on_completed_callbacks = {}
+        if on_completed_cb:
+            self.pending_on_completed_callbacks[request_id] = on_completed_cb
+
+        request = (request_id, img_uri, metadata)
+        if not self.document_ready:
+            self.pending_image = request
+            return
+        self._run_image_request(request)
+
+
+    def _run_image_request(self, request):
+        request_id, img_uri, metadata = request
         pano_data = ', \n'.join(["%s: %d"%(key, value) for (key, value) in metadata.items()])
-        script = "PSV.show_panorama('%s', {%s});"%(img_uri, pano_data)
+        script = "PSV.show_panorama('%s', {%s}, %d);"%(img_uri, pano_data, request_id)
         self.run_javascript(script)
     
     
@@ -347,13 +354,15 @@ class PanoramaViewer(WebKit2.WebView):
         uri = urllib.parse.urlparse(request.get_uri())
         
         if uri.netloc == 'document_ready':
-            # Call the callback.
-            if self.on_loaded_cb:
+            if not self.document_ready:
                 # Issue: Webkit2.WebView does not return correct JavaScript window.devicePixelRatio on hidpi devices.
                 # Set the device pixel ratio from Gtk widget.
                 self._set_device_pixel_ratio()
-                self.on_loaded_cb()
-                self.on_loaded_cb = None
+                self.document_ready = True
+                if self.pending_image:
+                    image_request = self.pending_image
+                    self.pending_image = None
+                    self._run_image_request(image_request)
         
         elif uri.netloc == 'log':
             print('WebView log: '+urllib.parse.unquote(uri.path[1:]))
@@ -362,13 +371,21 @@ class PanoramaViewer(WebKit2.WebView):
             print('WebView warn: '+urllib.parse.unquote(uri.path[1:]))
         
         elif uri.netloc == 'error':
-            print('WebView error: '+urllib.parse.unquote(uri.path[1:]))
+            message = urllib.parse.unquote(uri.path[1:])
+            request_id, separator, error = message.partition(':')
+            if separator and request_id.isdigit():
+                self.pending_on_completed_callbacks.pop(int(request_id), None)
+                message = error
+            print('WebView error: '+message)
         
         elif uri.netloc == 'show_panorama_completed':
-            # Call the callback.
-            if self.pending_on_completed_cb:
-                self.pending_on_completed_cb()
-                self.pending_on_completed_cb = None
+            try:
+                request_id = int(uri.path[1:])
+            except ValueError:
+                request_id = None
+            on_completed_cb = self.pending_on_completed_callbacks.pop(request_id, None)
+            if on_completed_cb:
+                on_completed_cb()
         # Finish the request with dummy data (we do not have a new page to load).
         # Otherwise, subsequent requests and also src='data:image...' will cause an error.
         request.finish(Gio.MemoryInputStream.new_from_data([0]), -1, None)

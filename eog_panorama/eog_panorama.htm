@@ -50930,33 +50930,58 @@ document.addEventListener("DOMContentLoaded", function(event) {
     if (!PhotoSphereViewer.SYSTEM.isWebGLSupported) window.setTimeout(function() { console.warn('Failed to create WebGL context: WebGL is currently disabled. Fallback to Canvas Renderer may be slow.'); }, 0);
     
     
-    // Simple API to control the panorama from Python
-    PSV.show_panorama = function(uri, pano_data) {
-        var self = this;
-        
+    // Keep only the most recent request while PhotoSphereViewer finishes a load.
+    var pending_panorama = null;
+    var loading_panorama = false;
+    var latest_panorama_request_id = null;
+    var browser_request_id = 0;
+
+    function load_pending_panorama() {
+        if (!pending_panorama) return;
+
+        var request = pending_panorama;
+        pending_panorama = null;
+        loading_panorama = true;
+
+        var self = PSV;
+        var pano_data = request.pano_data;
+
         // Set up image size and crop area.
         self.config.pano_data = pano_data;
-        
-        // Set up zoom level.
+
         var zoom_level = get_zoom_level(pano_data, self.config.min_fov, self.config.max_fov);
-        
-        // Set up orientation.
         var position = get_position(pano_data);
         var offset_position = offset_position_by_fraction(position, 1.0/50, 1.0/100);
-        
-        // Workaround: The aspect ratio is initialized as 0, causing hFov=0 which prevents to move around horizontally using the mouse.
+
+        // Workaround: the initial aspect ratio is 0, which prevents horizontal mouse movement.
         if (self.prop.aspect == 0) self.prop.aspect = 1;
-        
-        // Load the new image file, apply the zoom, then animate to position as hint that it is 360°.
-        return self.setPanorama(uri, offset_position, false)
+
+        self.setPanorama(request.uri, offset_position, false)
         .then(function() {
-            self.zoom(zoom_level);
-            callPython('show_panorama_completed');
+            if (request.id === latest_panorama_request_id) {
+                self.zoom(zoom_level);
+                callPython('show_panorama_completed', request.id);
+                self.animate(position, 3000);
+            }
         }, function(error) {
-            callPython('error', encodeURIComponent(error.name + ': ' + error.message + '\n' + error.stack));
-        }).then(function() {
-            self.animate(position, 3000);
-        });
+            if (request.id === latest_panorama_request_id) {
+                callPython('error', request.id + ':' + encodeURIComponent(error.name + ': ' + error.message + '\n' + error.stack));
+            }
+        })
+        .then(finish_panorama_load, finish_panorama_load);
+    }
+
+    function finish_panorama_load() {
+        loading_panorama = false;
+        if (pending_panorama) load_pending_panorama();
+    }
+
+    // Simple API to control the panorama from Python
+    PSV.show_panorama = function(uri, pano_data, request_id) {
+        if (request_id === undefined) request_id = ++browser_request_id;
+        latest_panorama_request_id = request_id;
+        pending_panorama = { uri: uri, pano_data: pano_data, id: request_id };
+        if (!loading_panorama) load_pending_panorama();
     };
     
     
