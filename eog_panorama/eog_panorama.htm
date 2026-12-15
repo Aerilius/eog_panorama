@@ -50869,6 +50869,7 @@ PhotoSphereViewer.Utils = PSVUtils;
 return PhotoSphereViewer;
 }));
 </script>
+<script type="text/javascript" src="cylindrical-panorama.js"></script>
 <script type="text/javascript">
 
 /* Issue: Pinch gesture also triggers page zoom in the WebView.
@@ -50894,6 +50895,8 @@ function callPython(message, data) {
 var PSV;
 document.addEventListener("DOMContentLoaded", function(event) {
     
+    CylindricalPanorama.install(PhotoSphereViewer);
+
     // Initialize the panorama viewer.
     PSV = new PhotoSphereViewer({
         container: 'photosphere',
@@ -50938,6 +50941,8 @@ document.addEventListener("DOMContentLoaded", function(event) {
     PSV.show_panorama = function(uri, pano_data) {
         var self = this;
         
+        CylindricalPanorama.configureViewer(self, pano_data);
+
         // Set up image size and crop area.
         self.config.pano_data = pano_data;
         

@@ -42,6 +42,8 @@ implementation could be realized or even included into Eye of Gnome.
 
 While browsing images, panoramas with Photo Sphere metadata and untagged images with an exact 2:1 aspect ratio are detected automatically. Use **Panorama Mode** in the application menu or press **Ctrl+Alt+Shift+P** to toggle panorama mode for the selected image. This can disable automatic detection for an image or force panorama mode on for an image without panorama metadata.
 
+Tagged GPano equirectangular and cylindrical projections are supported. Cylindrical images use their declared crop dimensions to map the image and limit vertical viewing; missing or unsupported projection metadata is not treated as cylindrical.
+
 If a tagged panorama is not displayed as a panorama, ensure that it has the required metadata:
 
 1. Open **Image → Properties → Details**
