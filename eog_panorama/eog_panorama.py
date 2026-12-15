@@ -16,7 +16,7 @@
 
 
 
-import gi, os, urllib.parse
+import gi, json, os, urllib.parse
 gi.require_version('Gtk', '3.0')
 from gi.repository import Gtk, GObject, Gio, GLib, Eog, GdkPixbuf
 
@@ -485,8 +485,8 @@ class PanoramaViewer(WebKit2.WebView):
         """
         self.pending_on_completed_cb = on_completed_cb
         
-        pano_data = ', \n'.join(["%s: %d"%(key, value) for (key, value) in metadata.items()])
-        script = "PSV.show_panorama('%s', {%s});"%(img_uri, pano_data)
+        pano_data = json.dumps(metadata, allow_nan=False)
+        script = "PSV.show_panorama('%s', %s);"%(img_uri, pano_data)
         self.run_javascript(script)
 
 
