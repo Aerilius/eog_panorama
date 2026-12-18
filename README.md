@@ -35,6 +35,11 @@ implementation could be realized or even included into Eye of Gnome.
 
 While browsing images, panorama photos are automatically detected by their Photo Sphere metadata.
 
+For opt-in detection diagnostics, start Eye of GNOME with `EOG_DEBUG` or
+`EOG_DEBUG_PLUGINS` set. The plugin prints one concise detection result and
+reason per selected image, including a diagnostic build ID; this ID is not a
+release version. Diagnostics do not change panorama detection behavior.
+
 If a panorama photo is not displayed as panorama, ensure that it has the required metadata:
 
 1. Open **Image → Properties → Details**
