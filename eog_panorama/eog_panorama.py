@@ -32,6 +32,13 @@ from gi.repository import WebKit2
 import base64
 
 
+DIAGNOSTIC_BUILD_ID = 'detection-diagnostics-1'
+
+
+def eog_debug_enabled():
+    return 'EOG_DEBUG' in os.environ or 'EOG_DEBUG_PLUGINS' in os.environ
+
+
 
 class PanoramaPlugin(GObject.Object, Eog.WindowActivatable):
     # Override EogWindowActivatable's window property
@@ -91,12 +98,24 @@ class PanoramaPlugin(GObject.Object, Eog.WindowActivatable):
             # Get file path
             uri = current_image.get_uri_for_display()
             filepath = urllib.parse.urlparse(uri).path
+            diagnostics = {}
             
             # If it is a panorama, switch to panorama viewer.
-            if self.use_panorama_viewer(filepath):
+            try:
+                use_panorama = self.use_panorama_viewer(filepath, diagnostics)
+            except Exception:
+                self.log_detection_decision(False, 'GPano metadata could not be read')
+                raise
+
+            if use_panorama:
                 # Read panorama metadata
+                decision_logged = False
                 try:
                     metadata = self.get_pano_xmp(filepath)
+                    self.log_detection_decision(
+                        True, 'supported equirectangular GPano metadata'
+                    )
+                    decision_logged = True
                     # I tried passing just the image file path, but cross-site-scripting
                     # restrictions do not allow local file:// access.
                     # Solutions: simple server or data uri.
@@ -111,10 +130,25 @@ class PanoramaPlugin(GObject.Object, Eog.WindowActivatable):
                         # 3. When finished, make it visible.
                         self.panorama_view.load_image(image, metadata, self.show_panorama)
                 except Exception as error:
+                    if not decision_logged:
+                        self.log_detection_decision(
+                            False, 'invalid or incomplete GPano metadata'
+                        )
                     print(error)
                     # Fallback to display as normal image.
                     self.hide_panorama()
             else:
+                projection = diagnostics.get('projection')
+                viewer_setting = diagnostics.get('use_panorama_viewer')
+                if not projection:
+                    reason = 'missing GPano projection'
+                elif projection != 'equirectangular':
+                    reason = 'unsupported GPano projection'
+                elif viewer_setting == 'False':
+                    reason = 'GPano disables panorama viewing'
+                else:
+                    reason = 'GPano metadata not accepted'
+                self.log_detection_decision(False, reason)
                 # It is a normal image.
                 self.hide_panorama()
                 # Release resources in the panorama viewer by loading an empty/none image
@@ -127,11 +161,28 @@ class PanoramaPlugin(GObject.Object, Eog.WindowActivatable):
     # Helper methods
 
 
+    def log_detection_decision(self, detected, reason):
+        if not eog_debug_enabled():
+            return
+        result = 'panorama' if detected else 'not-panorama'
+        print(
+            '[eog-panorama] detection_build=%s result=%s reason=%s' % (
+                DIAGNOSTIC_BUILD_ID, result, reason
+            )
+        )
 
-    def use_panorama_viewer(self, filepath):
+
+
+    def use_panorama_viewer(self, filepath, diagnostics=None):
         metadata = GExiv2.Metadata(filepath)
-        return metadata.get_tag_string('Xmp.GPano.ProjectionType') == 'equirectangular' \
-            and metadata.get_tag_string('Xmp.GPano.UsePanoramaViewer') != 'False'
+        projection = metadata.get_tag_string('Xmp.GPano.ProjectionType')
+        use_panorama_viewer = metadata.get_tag_string('Xmp.GPano.UsePanoramaViewer')
+        if diagnostics is not None:
+            diagnostics.update({
+                'projection': projection,
+                'use_panorama_viewer': use_panorama_viewer
+            })
+        return projection == 'equirectangular' and use_panorama_viewer != 'False'
 
 
 
