@@ -18,7 +18,7 @@
 
 import gi, os, urllib.parse
 gi.require_version('Gtk', '3.0')
-from gi.repository import Gtk, GObject, Gio, Eog
+from gi.repository import Gtk, GObject, Gio, GLib, Eog, GdkPixbuf
 
 # EXIF/XMP metadata
 gi.require_version('GExiv2', '0.10')
@@ -50,6 +50,11 @@ class PanoramaPlugin(GObject.Object, Eog.WindowActivatable):
         self.panorama_view = None
         self.thumb_view = None
         self.selection_change_handler = None
+        self.panorama_overrides = {}
+        self.panorama_action = None
+        self.panorama_menu = None
+        self.application = None
+        self.panorama_accels = None
 
 
 
@@ -59,6 +64,7 @@ class PanoramaPlugin(GObject.Object, Eog.WindowActivatable):
 
     def do_activate(self):
         """The plugin has been activated (on app start or through checkbox in preferences), set it up."""
+        self.add_panorama_action()
         # For tracking selected image.
         self.thumb_view = self.window.get_thumb_view()
         self.selection_change_handler = self.thumb_view.connect('selection-changed', self.on_selection_changed)
@@ -77,6 +83,8 @@ class PanoramaPlugin(GObject.Object, Eog.WindowActivatable):
         # Unregister event handlers.
         self.thumb_view.disconnect(self.selection_change_handler)
         self.selection_change_handler = None
+        self.remove_panorama_action()
+        self.panorama_overrides.clear()
         # Release resources.
         self.panorama_view = None
         self.panorama_viewer_active = False
@@ -87,33 +95,48 @@ class PanoramaPlugin(GObject.Object, Eog.WindowActivatable):
         """An image has been selected."""
         # Use the reference of thumb_view passed as parameter, not self.thumb_view (did cause errors).
         current_image = thumb_view.get_first_selected_image() # may be None
-        if current_image:
-            # Get file path
-            uri = current_image.get_uri_for_display()
-            filepath = urllib.parse.urlparse(uri).path
-            
-            # If it is a panorama, switch to panorama viewer.
-            if self.use_panorama_viewer(filepath):
-                # Read panorama metadata
-                try:
-                    metadata = self.get_pano_xmp(filepath)
-                    # I tried passing just the image file path, but cross-site-scripting
-                    # restrictions do not allow local file:// access.
-                    # Solutions: simple server or data uri.
-                    image = self.image_to_base64(filepath)
-                    # Lazy loading: Create panorama_viewer only when a panorama is encountered.
-                    # TODO: maybe unload it again after a certain amount of non-panorama images.
-                    if not self.panorama_viewer_loaded:
-                        # 1. Load the panorama viewer.
-                        self.load_panorama_viewer(lambda: self.panorama_view.load_image(image, metadata, self.show_panorama) )
-                    else:
-                        # 2. Load the image into the panorama viewer.
-                        # 3. When finished, make it visible.
-                        self.panorama_view.load_image(image, metadata, self.show_panorama)
-                except Exception as error:
-                    print(error)
-                    # Fallback to display as normal image.
-                    self.hide_panorama()
+        if not current_image:
+            if self.panorama_action is not None:
+                self.panorama_action.set_enabled(False)
+                self.panorama_action.set_state(GLib.Variant.new_boolean(False))
+            self.hide_panorama()
+            return
+
+        uri = current_image.get_uri_for_display()
+        if self.panorama_action is not None:
+            self.panorama_action.set_enabled(True)
+        filepath = Gio.File.new_for_uri(uri).get_path()
+        if not filepath:
+            if self.panorama_action is not None:
+                self.panorama_action.set_state(GLib.Variant.new_boolean(False))
+            self.hide_panorama()
+            return
+
+        try:
+            override = self.panorama_overrides.get(uri)
+            if override is False:
+                metadata = None
+            else:
+                metadata = self.get_pano_xmp(filepath)
+                if override is True and not metadata:
+                    metadata = self.get_full_frame_pano_metadata(filepath)
+
+            if self.panorama_action is not None:
+                self.panorama_action.set_state(GLib.Variant.new_boolean(bool(metadata)))
+
+            if metadata:
+                # I tried passing just the image file path, but cross-site-scripting
+                # restrictions do not allow local file:// access.
+                # Solutions: simple server or data uri.
+                image = self.image_to_base64(filepath)
+                # Lazy loading: Create panorama_viewer only when a panorama is encountered.
+                # TODO: maybe unload it again after a certain amount of non-panorama images.
+                if not self.panorama_viewer_loaded:
+                    self.load_panorama_viewer(
+                        lambda: self.panorama_view.load_image(image, metadata, self.show_panorama)
+                    )
+                else:
+                    self.panorama_view.load_image(image, metadata, self.show_panorama)
             else:
                 # It is a normal image.
                 self.hide_panorama()
@@ -121,6 +144,12 @@ class PanoramaPlugin(GObject.Object, Eog.WindowActivatable):
                 if self.panorama_viewer_loaded:
                     empty_image = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVQI12NgAAIAAAUAAeImBZsAAAAASUVORK5CYII='
                     self.panorama_view.load_image(empty_image, {})
+        except Exception as error:
+            print(error)
+            # Fallback to display as normal image.
+            if self.panorama_action is not None:
+                self.panorama_action.set_state(GLib.Variant.new_boolean(False))
+            self.hide_panorama()
 
 
 
@@ -128,10 +157,82 @@ class PanoramaPlugin(GObject.Object, Eog.WindowActivatable):
 
 
 
-    def use_panorama_viewer(self, filepath):
-        metadata = GExiv2.Metadata(filepath)
-        return metadata.get_tag_string('Xmp.GPano.ProjectionType') == 'equirectangular' \
-            and metadata.get_tag_string('Xmp.GPano.UsePanoramaViewer') != 'False'
+    def add_panorama_action(self):
+        self.panorama_action = Gio.SimpleAction.new_stateful(
+            'toggle-panorama',
+            None,
+            GLib.Variant.new_boolean(False)
+        )
+        self.panorama_action.connect('activate', self.on_toggle_panorama)
+        self.window.add_action(self.panorama_action)
+
+        self.panorama_menu = self.window.get_gear_menu_section('plugins-section')
+        if self.panorama_menu is not None:
+            self.panorama_menu.append('_Panorama Mode', 'win.toggle-panorama')
+
+        self.application = self.window.get_application()
+        if self.application is not None:
+            self.panorama_accels = self.application.get_accels_for_action('win.toggle-panorama')
+            self.application.set_accels_for_action(
+                'win.toggle-panorama',
+                ['<Primary><Alt><Shift>p']
+            )
+
+
+    def remove_panorama_action(self):
+        if self.panorama_menu is not None:
+            action_type = GLib.VariantType.new('s')
+            for index in range(self.panorama_menu.get_n_items()):
+                action = self.panorama_menu.get_item_attribute_value(
+                    index,
+                    'action',
+                    action_type
+                )
+                if action is not None and action.get_string() == 'win.toggle-panorama':
+                    self.panorama_menu.remove(index)
+                    break
+            self.panorama_menu = None
+
+        if self.application is not None:
+            self.application.set_accels_for_action(
+                'win.toggle-panorama',
+                self.panorama_accels or []
+            )
+            self.application = None
+            self.panorama_accels = None
+
+        if self.panorama_action is not None:
+            self.window.remove_action('toggle-panorama')
+            self.panorama_action = None
+
+
+    def on_toggle_panorama(self, action, parameter):
+        current_image = self.thumb_view.get_first_selected_image()
+        if not current_image:
+            return
+
+        uri = current_image.get_uri_for_display()
+        self.panorama_overrides[uri] = not action.get_state().get_boolean()
+        self.on_selection_changed(self.thumb_view)
+
+
+    def get_full_frame_pano_metadata(self, filepath):
+        image_info = GdkPixbuf.Pixbuf.get_file_info(filepath)
+        if not image_info:
+            return None
+
+        _, width, height = image_info
+        if width <= 0 or height <= 0:
+            return None
+
+        return {
+            'full_width': width,
+            'full_height': height,
+            'cropped_width': width,
+            'cropped_height': height,
+            'cropped_x': 0,
+            'cropped_y': 0
+        }
 
 
 
@@ -141,7 +242,8 @@ class PanoramaPlugin(GObject.Object, Eog.WindowActivatable):
         Args:
             filepath: an image file to read
         Returns:
-            a dict containing XMP keys with their values
+            None if no GPano tags are present, an empty dict if the image is
+            not an enabled equirectangular panorama, otherwise its metadata.
         """
         metadata = GExiv2.Metadata(filepath)
         # For tags see: http://www.exiv2.org/tags.html
@@ -161,6 +263,15 @@ class PanoramaPlugin(GObject.Object, Eog.WindowActivatable):
             'Xmp.GPano.InitialViewPitchDegrees':      'initial_pitch',
             'Xmp.GPano.InitialViewRollDegrees':       'initial_roll'
         }
+        tags_gpano = ('Xmp.GPano.ProjectionType', 'Xmp.GPano.UsePanoramaViewer')
+        tags_gpano += tuple(tags_required) + tuple(tags_optional)
+        if not any(metadata.has_tag(tag) for tag in tags_gpano):
+            return None
+
+        if metadata.get_tag_string('Xmp.GPano.ProjectionType') != 'equirectangular' \
+                or metadata.get_tag_string('Xmp.GPano.UsePanoramaViewer') == 'False':
+            return {}
+
         result = {}
         for (tag, key) in tags_required.items():
             if metadata.has_tag(tag):
