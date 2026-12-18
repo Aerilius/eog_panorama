@@ -18,7 +18,7 @@
 
 import gi, os, urllib.parse
 gi.require_version('Gtk', '3.0')
-from gi.repository import Gtk, GObject, Gio, Eog
+from gi.repository import Gtk, GObject, Gio, GLib, Eog
 
 # EXIF/XMP metadata
 gi.require_version('GExiv2', '0.10')
@@ -214,8 +214,8 @@ class PanoramaPlugin(GObject.Object, Eog.WindowActivatable):
         ext = os.path.splitext(filepath)[1].lower()
         eog_mimetypes = {
             '.bmp':  'image/x-bmp',
-            '.jpg':  'image/jpg',
-            '.jpeg': 'image/jpg',
+            '.jpg':  'image/jpeg',
+            '.jpeg': 'image/jpeg',
             '.png':  'image/png',
             '.tif':  'image/tiff',
             '.tiff': 'image/tiff'
@@ -345,14 +345,12 @@ class PanoramaViewer(WebKit2.WebView):
             request: a WebKit2.URISchemeRequest
         """
         uri = urllib.parse.urlparse(request.get_uri())
+        on_loaded_cb = None
         
         if uri.netloc == 'document_ready':
             # Call the callback.
             if self.on_loaded_cb:
-                # Issue: Webkit2.WebView does not return correct JavaScript window.devicePixelRatio on hidpi devices.
-                # Set the device pixel ratio from Gtk widget.
-                self._set_device_pixel_ratio()
-                self.on_loaded_cb()
+                on_loaded_cb = self.on_loaded_cb
                 self.on_loaded_cb = None
         
         elif uri.netloc == 'log':
@@ -372,6 +370,16 @@ class PanoramaViewer(WebKit2.WebView):
         # Finish the request with dummy data (we do not have a new page to load).
         # Otherwise, subsequent requests and also src='data:image...' will cause an error.
         request.finish(Gio.MemoryInputStream.new_from_data([0]), -1, None)
+        if on_loaded_cb:
+            GLib.idle_add(self._on_document_ready, on_loaded_cb)
+
+
+    def _on_document_ready(self, on_loaded_cb):
+        # Issue: Webkit2.WebView does not return correct JavaScript window.devicePixelRatio on hidpi devices.
+        # Set the device pixel ratio from Gtk widget.
+        self._set_device_pixel_ratio()
+        on_loaded_cb()
+        return GLib.SOURCE_REMOVE
     
     
     
