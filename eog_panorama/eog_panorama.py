@@ -16,7 +16,7 @@
 
 
 
-import gi, os, urllib.parse
+import gi, math, os, urllib.parse
 gi.require_version('Gtk', '3.0')
 from gi.repository import Gtk, GObject, Gio, Eog
 
@@ -130,7 +130,7 @@ class PanoramaPlugin(GObject.Object, Eog.WindowActivatable):
 
     def use_panorama_viewer(self, filepath):
         metadata = GExiv2.Metadata(filepath)
-        return metadata.get_tag_string('Xmp.GPano.ProjectionType') == 'equirectangular' \
+        return metadata.get_tag_string('Xmp.GPano.ProjectionType') in ('equirectangular', 'cylindrical') \
             and metadata.get_tag_string('Xmp.GPano.UsePanoramaViewer') != 'False'
 
 
@@ -144,6 +144,11 @@ class PanoramaPlugin(GObject.Object, Eog.WindowActivatable):
             a dict containing XMP keys with their values
         """
         metadata = GExiv2.Metadata(filepath)
+        projection = metadata.get_tag_string('Xmp.GPano.ProjectionType')
+        if projection not in ('equirectangular', 'cylindrical') \
+                or metadata.get_tag_string('Xmp.GPano.UsePanoramaViewer') == 'False':
+            return {}
+
         # For tags see: http://www.exiv2.org/tags.html
         # and http://exiv2.org/tags-xmp-GPano.html
         tags_required = {
@@ -161,7 +166,7 @@ class PanoramaPlugin(GObject.Object, Eog.WindowActivatable):
             'Xmp.GPano.InitialViewPitchDegrees':      'initial_pitch',
             'Xmp.GPano.InitialViewRollDegrees':       'initial_roll'
         }
-        result = {}
+        result = {'projection': projection}
         for (tag, key) in tags_required.items():
             if metadata.has_tag(tag):
                 result[key] = float(metadata.get_tag_string(tag))
@@ -170,6 +175,33 @@ class PanoramaPlugin(GObject.Object, Eog.WindowActivatable):
         for (tag, key) in tags_optional.items():
             if metadata.has_tag(tag):
                 result[key] = float(metadata.get_tag_string(tag))
+
+        if projection == 'cylindrical':
+            dimensions = (
+                result['full_width'],
+                result['full_height'],
+                result['cropped_width'],
+                result['cropped_height'],
+                result['cropped_x'],
+                result['cropped_y']
+            )
+            invalid_crop = (
+                not all(math.isfinite(value) for value in dimensions)
+                or result['full_width'] <= 0
+                or result['full_height'] <= 0
+                or result['cropped_width'] <= 0
+                or result['cropped_height'] <= 0
+                or result['cropped_x'] < 0
+                or result['cropped_y'] < 0
+                or result['cropped_x'] + result['cropped_width'] > result['full_width']
+                or result['cropped_y'] + result['cropped_height'] > result['full_height']
+            )
+            if invalid_crop:
+                raise ValueError("Invalid cylindrical GPano crop dimensions.")
+            if result['cropped_y'] == 0 or \
+                    result['cropped_y'] + result['cropped_height'] == result['full_height']:
+                raise ValueError("Cylindrical GPano crop reaches a pole.")
+
         return result
 
 
@@ -308,7 +340,13 @@ class PanoramaViewer(WebKit2.WebView):
         """
         self.pending_on_completed_cb = on_completed_cb
         
-        pano_data = ', \n'.join(["%s: %d"%(key, value) for (key, value) in metadata.items()])
+        pano_data = ', \n'.join([
+            "%s: %s" % (
+                key,
+                repr(value) if key == 'projection' else '%d' % value
+            )
+            for (key, value) in metadata.items()
+        ])
         script = "PSV.show_panorama('%s', {%s});"%(img_uri, pano_data)
         self.run_javascript(script)
     
