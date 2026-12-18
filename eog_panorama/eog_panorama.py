@@ -50,6 +50,9 @@ class PanoramaPlugin(GObject.Object, Eog.WindowActivatable):
         self.panorama_view = None
         self.thumb_view = None
         self.selection_change_handler = None
+        self.zoom_changed_handler = None
+        self.zoom_mode_handler = None
+        self.last_eog_zoom = None
 
 
 
@@ -77,10 +80,17 @@ class PanoramaPlugin(GObject.Object, Eog.WindowActivatable):
         # Unregister event handlers.
         self.thumb_view.disconnect(self.selection_change_handler)
         self.selection_change_handler = None
+        if self.zoom_changed_handler is not None:
+            self.image_view.disconnect(self.zoom_changed_handler)
+            self.zoom_changed_handler = None
+        if self.zoom_mode_handler is not None:
+            self.image_view.disconnect(self.zoom_mode_handler)
+            self.zoom_mode_handler = None
         # Release resources.
         self.panorama_view = None
         self.panorama_viewer_active = False
         self.panorama_viewer_loaded = False
+        self.last_eog_zoom = None
 
 
     def on_selection_changed(self, thumb_view):
@@ -187,12 +197,30 @@ class PanoramaPlugin(GObject.Object, Eog.WindowActivatable):
         if not self.panorama_viewer_loaded:
             self.image_view = self.window.get_view()      # EogScrollView
             self.container = self.image_view.get_parent() # its parent, GtkOverlay
+            self.last_eog_zoom = self.image_view.get_zoom()
+            self.zoom_changed_handler = self.image_view.connect(
+                'zoom_changed', self.on_image_view_zoom_changed)
+            self.zoom_mode_handler = self.image_view.connect(
+                'notify::zoom-mode', self.on_image_view_zoom_mode_changed)
 
             # Create the panorama widget.
             self.panorama_view = PanoramaViewer(on_loaded_cb)
             self.panorama_view.show()
             
             self.panorama_viewer_loaded = True
+
+
+    def on_image_view_zoom_changed(self, image_view, zoom):
+        previous_zoom = self.last_eog_zoom
+        self.last_eog_zoom = zoom
+        if self.panorama_viewer_active and previous_zoom and zoom > 0:
+            self.panorama_view.zoom_by_factor(zoom / previous_zoom)
+
+
+    def on_image_view_zoom_mode_changed(self, image_view, pspec):
+        if (self.panorama_viewer_active and
+                image_view.get_zoom_mode() == Eog.ZoomMode.SHRINK_TO_FIT):
+            self.panorama_view.zoom_to_initial()
 
 
 
@@ -226,6 +254,7 @@ class PanoramaPlugin(GObject.Object, Eog.WindowActivatable):
 
     def show_panorama(self):
         """Show the panorama widget and hide the image viewer."""
+        self.last_eog_zoom = self.image_view.get_zoom()
         if not self.panorama_viewer_active:
             # I tried adding both widgets to the container and just toggling their 
             # visibility or adding them into a Gtk.Stack, but in both cases the 
@@ -311,6 +340,17 @@ class PanoramaViewer(WebKit2.WebView):
         pano_data = ', \n'.join(["%s: %d"%(key, value) for (key, value) in metadata.items()])
         script = "PSV.show_panorama('%s', {%s});"%(img_uri, pano_data)
         self.run_javascript(script)
+
+
+    def zoom_by_factor(self, factor):
+        """Apply an EOG zoom change to the panorama viewer."""
+        if factor > 0 and factor != 1:
+            self.run_javascript("PSV.zoom_by_factor(%r);" % factor)
+
+
+    def zoom_to_initial(self):
+        """Restore the initial panorama zoom level."""
+        self.run_javascript("PSV.zoom_to_initial();")
     
     
     
