@@ -25,7 +25,10 @@ gi.require_version('GExiv2', '0.10')
 from gi.repository import GExiv2
 
 # Webview for WebGL panorama viewer
-gi.require_version('WebKit2', '4.0')
+try:
+    gi.require_version('WebKit2', '4.1')
+except ValueError:
+    gi.require_version('WebKit2', '4.0')
 from gi.repository import WebKit2
 
 # Encoding image in data uris.
