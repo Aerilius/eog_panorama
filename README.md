@@ -33,7 +33,7 @@ implementation could be realized or even included into Eye of Gnome.
 
 ## Usage
 
-While browsing images, panorama photos are automatically detected by their Photo Sphere metadata.
+While browsing images, panorama photos are automatically detected by their Photo Sphere metadata. Untagged panoramas are identified within 5% of a 2:1 aspect ratio; this includes `example2.jpg` (6288 × 3127, about 0.544% from 2:1).
 
 If a panorama photo is not displayed as panorama, ensure that it has the required metadata:
 
