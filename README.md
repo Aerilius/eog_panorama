@@ -21,9 +21,16 @@ implementation could be realized or even included into Eye of Gnome.
 
 ## Requirements
 
-- A recent distribution with Eye of Gnome 3+, **Python3**, Gtk+3, **WebKit2** (tested on Ubuntu 16.10)
+- Eye of GNOME 3+, **Python 3**, GTK+ 3, WebKit2GTK, and GObject introspection bindings.
+- WebKit2GTK 4.1 is preferred when available; distributions that provide WebKit2GTK 4.0 are also supported.
 
-- **GObject bindings to Exiv2** are likely already installed as dependency of other softwares, if not do `sudo apt install gir1.2-gexiv2-0.10`
+- Install the runtime dependencies on Ubuntu 24.04 with:
+
+  ```sh
+  sudo apt install eog python3-gi gir1.2-gtk-3.0 gir1.2-gexiv2-0.10 gir1.2-webkit2-4.1
+  ```
+
+- On distributions that provide WebKit2GTK 4.0, install `gir1.2-webkit2-4.0` instead of `gir1.2-webkit2-4.1`.
 
 ## Installation
 
